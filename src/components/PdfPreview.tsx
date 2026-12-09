@@ -161,27 +161,33 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({
         if (cancelled) return;
 
         setPageCount(pdf.numPages);
-        container.innerHTML = "";
 
-        const dpr = window.devicePixelRatio || 1;
-        for (let p = 1; p <= pdf.numPages; p++) {
-          const page = await pdf.getPage(p);
-          if (cancelled) return;
-          const viewport = page.getViewport({ scale });
-          const canvas = document.createElement("canvas");
-          canvas.className = "pdf-page-canvas";
-          canvas.width = Math.floor(viewport.width * dpr);
-          canvas.height = Math.floor(viewport.height * dpr);
-          canvas.style.width = `${Math.floor(viewport.width)}px`;
-          canvas.style.height = `${Math.floor(viewport.height)}px`;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pageNumbers = Array.from({ length: pdf.numPages }, (_, idx) => idx + 1);
+        const canvases = await Promise.all(
+          pageNumbers.map(async (p) => {
+            const page = await pdf.getPage(p);
+            const viewport = page.getViewport({ scale });
+            const canvas = document.createElement("canvas");
+            canvas.className = "pdf-page-canvas";
+            canvas.width = Math.floor(viewport.width * dpr);
+            canvas.height = Math.floor(viewport.height * dpr);
+            canvas.style.width = `${Math.floor(viewport.width)}px`;
+            canvas.style.height = `${Math.floor(viewport.height)}px`;
 
-          const ctx = canvas.getContext("2d");
-          if (ctx) {
-            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-            await page.render({ canvasContext: ctx, viewport }).promise;
-          }
-          container.appendChild(canvas);
-        }
+            const ctx = canvas.getContext("2d");
+            if (ctx) {
+              ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+              await page.render({ canvasContext: ctx, viewport }).promise;
+            }
+            return canvas;
+          })
+        );
+
+        if (cancelled) return;
+        const fragment = document.createDocumentFragment();
+        for (const c of canvases) fragment.appendChild(c);
+        container.replaceChildren(fragment);
       } catch (err) {
         console.error("PDF render error:", err);
       }

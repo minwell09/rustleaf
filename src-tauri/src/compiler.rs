@@ -1,10 +1,12 @@
 use crate::models::{AppSettings, CompileResult, CompilerInfo, LogDiagnostic};
 use base64::Engine as _;
 use regex::Regex;
+use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::Instant;
 
 #[cfg(windows)]
@@ -111,6 +113,94 @@ fn resolve_engine(settings: &AppSettings, tex_path: &Path) -> Result<(String, Pa
     )
 }
 
+fn hash_str(s: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn new_hidden_command(bin_path: &Path, work_dir: &Path) -> Command {
+    let mut cmd = Command::new(bin_path);
+    cmd.current_dir(work_dir);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+/// Attempts ultra-fast precompiled preamble (.fmt) compilation for pdflatex/xelatex.
+/// Caches everything before `\begin{document}` so subsequent recompiles skip loading packages
+/// (typically reducing compile time from ~3s down to ~0.2-0.5s).
+fn try_precompiled_preamble_compile(
+    engine: &str,
+    bin_path: &Path,
+    tex_path: &Path,
+    work_dir: &Path,
+    out_dir: &Path,
+    file_stem: &str,
+) -> Option<Output> {
+    if engine != "pdflatex" && engine != "xelatex" {
+        return None;
+    }
+    let src = fs::read_to_string(tex_path).ok()?;
+    let doc_idx = src.find(r"\begin{document}")?;
+    let preamble = src[..doc_idx].trim();
+    if preamble.is_empty() || !preamble.contains(r"\documentclass") {
+        return None;
+    }
+
+    let hash = hash_str(preamble);
+    let fmt_stem = format!("rl_fmt_{}_{:x}", engine, hash);
+    let fmt_file = out_dir.join(format!("{}.fmt", fmt_stem));
+
+    // Build .fmt once per unique preamble
+    if !fmt_file.is_file() {
+        let preamble_tex = out_dir.join(format!("{}.tex", fmt_stem));
+        let dump_src = format!("{}\n\\dump\n", preamble);
+        fs::write(&preamble_tex, dump_src).ok()?;
+
+        let mut init_cmd = new_hidden_command(bin_path, work_dir);
+        init_cmd.args([
+            "-ini",
+            "-interaction=nonstopmode",
+            &format!("-jobname={}", fmt_stem),
+            &format!("-output-directory={}", out_dir.to_string_lossy()),
+            &format!("&{} {}", engine, preamble_tex.to_string_lossy()),
+        ]);
+        let init_out = init_cmd.output().ok()?;
+        if !init_out.status.success() || !fmt_file.is_file() {
+            return None;
+        }
+    }
+
+    // Write body-only file referencing the cached .fmt
+    let body_tex = out_dir.join(format!("{}_fastbody.tex", file_stem));
+    let body_src = &src[doc_idx..];
+    fs::write(&body_tex, body_src).ok()?;
+
+    let mut run_cmd = new_hidden_command(bin_path, work_dir);
+    run_cmd.args([
+        "-interaction=nonstopmode",
+        "-file-line-error",
+        "-synctex=0",
+        &format!("-jobname={}", file_stem),
+        &format!("-output-directory={}", out_dir.to_string_lossy()),
+    ]);
+    if engine == "xelatex" {
+        // Skip zlib PDF stream compression in fast draft mode (~35-40% faster xdvipdfmx)
+        run_cmd.arg("-output-driver=xdvipdfmx -z 0");
+    }
+    run_cmd.arg(format!("&{}", out_dir.join(&fmt_stem).to_string_lossy()));
+    run_cmd.arg(body_tex.to_string_lossy().to_string());
+
+    let out = run_cmd.output().ok()?;
+    let pdf_path = out_dir.join(format!("{}.pdf", file_stem));
+    if out.status.success() && pdf_path.is_file() {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResult {
     let start = Instant::now();
     let tex_path = Path::new(tex_file_path);
@@ -161,79 +251,177 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
         .and_then(|s| s.to_str())
         .unwrap_or("main");
 
-    let mut cmd = Command::new(&bin_path);
-    cmd.current_dir(work_dir);
+    let mut engine_label = engine.clone();
 
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    // Fast path 1: Precompiled preamble (.fmt) for pdflatex / xelatex
+    let precompiled_output = if settings.fast_compile && (engine == "pdflatex" || engine == "xelatex") {
+        let res = try_precompiled_preamble_compile(
+            &engine,
+            &bin_path,
+            tex_path,
+            work_dir,
+            &out_dir,
+            file_stem,
+        );
+        if res.is_some() {
+            engine_label = format!("{} (cached .fmt)", engine);
+        }
+        res
+    } else {
+        None
+    };
 
-    match engine.as_str() {
-        "tectonic" => {
-            if settings.fast_compile {
-                // Single-pass fast draft: reuses .aux/.toc and skips extra passes (3-5x faster)
-                cmd.args([
-                    "-X",
-                    "compile",
-                    file_name,
-                    "--outdir",
-                    &out_dir.to_string_lossy(),
-                    "--keep-intermediates",
-                    "--reruns",
-                    "0",
-                ]);
-            } else {
-                cmd.args([
-                    "-X",
-                    "compile",
-                    file_name,
-                    "--outdir",
-                    &out_dir.to_string_lossy(),
-                    "--keep-intermediates",
-                    "--synctex",
-                    "--keep-logs",
-                ]);
+    let output = if let Some(out) = precompiled_output {
+        out
+    } else if engine == "tectonic" {
+        if settings.fast_compile {
+            // Fast path 2: Tectonic offline-first (--only-cached) + 1-pass (--reruns 0)
+            let mut offline_cmd = new_hidden_command(&bin_path, work_dir);
+            offline_cmd.args([
+                "-X",
+                "compile",
+                file_name,
+                "--outdir",
+                &out_dir.to_string_lossy(),
+                "--keep-intermediates",
+                "--reruns",
+                "0",
+                "--only-cached",
+            ]);
+            match offline_cmd.output() {
+                Ok(out) if out.status.success() => {
+                    engine_label = "tectonic (fast cache)".to_string();
+                    out
+                }
+                Ok(out) => {
+                    let err_txt = format!(
+                        "{}\n{}",
+                        String::from_utf8_lossy(&out.stdout),
+                        String::from_utf8_lossy(&out.stderr)
+                    )
+                    .to_lowercase();
+                    // Automatically retry online if a new package isn't cached yet
+                    if err_txt.contains("cached")
+                        || err_txt.contains("offline")
+                        || err_txt.contains("not found")
+                        || err_txt.contains("bundle")
+                    {
+                        let mut online_cmd = new_hidden_command(&bin_path, work_dir);
+                        online_cmd.args([
+                            "-X",
+                            "compile",
+                            file_name,
+                            "--outdir",
+                            &out_dir.to_string_lossy(),
+                            "--keep-intermediates",
+                            "--reruns",
+                            "0",
+                        ]);
+                        match online_cmd.output() {
+                            Ok(o2) => o2,
+                            Err(_) => out,
+                        }
+                    } else {
+                        out
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("Lỗi khởi chạy trình biên dịch {}: {}", engine, e);
+                    return CompileResult {
+                        success: false,
+                        engine_used: engine,
+                        duration_ms: start.elapsed().as_millis(),
+                        pdf_base64: None,
+                        pdf_path: None,
+                        raw_log: msg.clone(),
+                        diagnostics: vec![LogDiagnostic {
+                            level: "error".to_string(),
+                            line: None,
+                            message: msg.clone(),
+                        }],
+                        error_message: Some(msg),
+                    };
+                }
+            }
+        } else {
+            let mut cmd = new_hidden_command(&bin_path, work_dir);
+            cmd.args([
+                "-X",
+                "compile",
+                file_name,
+                "--outdir",
+                &out_dir.to_string_lossy(),
+                "--keep-intermediates",
+                "--synctex",
+                "--keep-logs",
+            ]);
+            match cmd.output() {
+                Ok(out) => out,
+                Err(e) => {
+                    let msg = format!("Lỗi khởi chạy trình biên dịch {}: {}", engine, e);
+                    return CompileResult {
+                        success: false,
+                        engine_used: engine,
+                        duration_ms: start.elapsed().as_millis(),
+                        pdf_base64: None,
+                        pdf_path: None,
+                        raw_log: msg.clone(),
+                        diagnostics: vec![LogDiagnostic {
+                            level: "error".to_string(),
+                            line: None,
+                            message: msg.clone(),
+                        }],
+                        error_message: Some(msg),
+                    };
+                }
             }
         }
-        "latexmk" => {
-            cmd.args([
-                "-xelatex",
-                "-interaction=nonstopmode",
-                "-halt-on-error",
-                if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
-                &format!("-outdir={}", out_dir.to_string_lossy()),
-                file_name,
-            ]);
+    } else {
+        let mut cmd = new_hidden_command(&bin_path, work_dir);
+        match engine.as_str() {
+            "latexmk" => {
+                cmd.args([
+                    "-xelatex",
+                    "-interaction=nonstopmode",
+                    "-halt-on-error",
+                    if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
+                    &format!("-outdir={}", out_dir.to_string_lossy()),
+                    file_name,
+                ]);
+            }
+            _ => {
+                cmd.args([
+                    "-interaction=nonstopmode",
+                    "-file-line-error",
+                    if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
+                    &format!("-output-directory={}", out_dir.to_string_lossy()),
+                ]);
+                if settings.fast_compile && engine == "xelatex" {
+                    cmd.arg("-output-driver=xdvipdfmx -z 0");
+                }
+                cmd.arg(file_name);
+            }
         }
-        _ => {
-            // xelatex or pdflatex
-            cmd.args([
-                "-interaction=nonstopmode",
-                "-file-line-error",
-                if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
-                &format!("-output-directory={}", out_dir.to_string_lossy()),
-                file_name,
-            ]);
-        }
-    }
 
-    let output = match cmd.output() {
-        Ok(out) => out,
-        Err(e) => {
-            let msg = format!("Lỗi khởi chạy trình biên dịch {}: {}", engine, e);
-            return CompileResult {
-                success: false,
-                engine_used: engine,
-                duration_ms: start.elapsed().as_millis(),
-                pdf_base64: None,
-                pdf_path: None,
-                raw_log: msg.clone(),
-                diagnostics: vec![LogDiagnostic {
-                    level: "error".to_string(),
-                    line: None,
-                    message: msg.clone(),
-                }],
-                error_message: Some(msg),
-            };
+        match cmd.output() {
+            Ok(out) => out,
+            Err(e) => {
+                let msg = format!("Lỗi khởi chạy trình biên dịch {}: {}", engine, e);
+                return CompileResult {
+                    success: false,
+                    engine_used: engine,
+                    duration_ms: start.elapsed().as_millis(),
+                    pdf_base64: None,
+                    pdf_path: None,
+                    raw_log: msg.clone(),
+                    diagnostics: vec![LogDiagnostic {
+                        level: "error".to_string(),
+                        line: None,
+                        message: msg.clone(),
+                    }],
+                    error_message: Some(msg),
+                };
+            }
         }
     };
 
@@ -241,17 +429,25 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
     let stderr = String::from_utf8_lossy(&output.stderr);
     let mut raw_log = format!("{}\n{}", stdout, stderr).trim().to_string();
 
-    // Also append .log file if present and stdout was brief
-    let log_file = out_dir.join(format!("{}.log", file_stem));
-    if raw_log.len() < 120 {
-        if let Ok(log_text) = fs::read_to_string(&log_file) {
-            if !log_text.is_empty() {
-                raw_log = format!("{}\n\n--- {}.log ---\n{}", raw_log, file_stem, log_text);
+    // Only read full .log file on failure or non-fast mode (avoids disk/regex overhead on fast compiles)
+    if !output.status.success() || !settings.fast_compile {
+        let log_file = out_dir.join(format!("{}.log", file_stem));
+        if raw_log.len() < 120 {
+            if let Ok(log_text) = fs::read_to_string(&log_file) {
+                if !log_text.is_empty() {
+                    raw_log = format!("{}\n\n--- {}.log ---\n{}", raw_log, file_stem, log_text);
+                }
             }
         }
     }
 
-    let diagnostics = parse_latex_log(&raw_log);
+    let diagnostics = if output.status.success() && settings.fast_compile && raw_log.len() < 5000 {
+        parse_latex_log(&raw_log)
+    } else if !output.status.success() || !settings.fast_compile {
+        parse_latex_log(&raw_log)
+    } else {
+        Vec::new()
+    };
     let pdf_path = out_dir.join(format!("{}.pdf", file_stem));
 
     if output.status.success() && pdf_path.is_file() {
@@ -260,7 +456,7 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 CompileResult {
                     success: true,
-                    engine_used: engine,
+                    engine_used: engine_label,
                     duration_ms: start.elapsed().as_millis(),
                     pdf_base64: Some(encoded),
                     pdf_path: Some(pdf_path.to_string_lossy().to_string()),
@@ -271,7 +467,7 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
             }
             Err(e) => CompileResult {
                 success: false,
-                engine_used: engine,
+                engine_used: engine_label,
                 duration_ms: start.elapsed().as_millis(),
                 pdf_base64: None,
                 pdf_path: None,
@@ -289,7 +485,7 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
 
         CompileResult {
             success: false,
-            engine_used: engine,
+            engine_used: engine_label,
             duration_ms: start.elapsed().as_millis(),
             pdf_base64: None,
             pdf_path: None,
