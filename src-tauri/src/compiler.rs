@@ -180,8 +180,6 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
                     "--keep-intermediates",
                     "--reruns",
                     "0",
-                    "--chatter",
-                    "minimal",
                 ]);
             } else {
                 cmd.args([
