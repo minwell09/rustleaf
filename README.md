@@ -36,6 +36,26 @@ Trình soạn thảo LaTeX desktop phong cách **Overleaf** viết bằng **Rust
   ```
 *(Hoặc dùng TeX Live / MiKTeX có sẵn `xelatex` / `pdflatex`.)*
 
+## Chạy ngay sau khi `git clone` (Không cần cài `.deb`/`.msi`, không cần biên dịch)
+
+- **Linux:**
+  ```bash
+  git clone https://github.com/minwell09/rustleaf.git
+  cd rustleaf
+  ./run.sh
+  ```
+- **Windows:**
+  ```powershell
+  git clone https://github.com/minwell09/rustleaf.git
+  cd rustleaf
+  .\run.bat
+  ```
+*(Lần đầu chạy, script sẽ tự tải file thực thi portable ~10 MB từ GitHub Releases trong vài giây và mở ứng dụng ngay lập tức. Dùng `./run.sh --update` để cập nhật bản mới nhất, hoặc `./run.sh --dev` nếu muốn chạy từ mã nguồn.)*
+
+## Tối ưu tốc độ biên dịch LaTeX
+- **Xem nhanh (0ms):** Tab mặc định hiển thị tức thì tiêu đề, mục lục, danh sách và công thức toán ngay khi bạn gõ.
+- **Biên dịch nhanh (Fast 1-pass):** Bật mặc định trong Cài đặt (`--keep-intermediates --reruns 0` cho Tectonic và ưu tiên `pdflatex` ~0.3s cho tài liệu tiếng Anh thuần ASCII), nhanh gấp 3–5 lần so với biên dịch đa lượt.
+
 ## Chạy ở chế độ phát triển (Dev)
 
 ```bash

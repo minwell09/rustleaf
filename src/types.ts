@@ -52,6 +52,7 @@ export interface AppSettings {
   compilerEngine: "auto" | "tectonic" | "xelatex" | "pdflatex" | "latexmk" | string;
   customCompilerPath: string;
   autoCompile: boolean;
+  fastCompile: boolean;
   translatorProvider: "google_free" | "gemini" | "openai" | "ollama" | string;
   geminiApiKey: string;
   geminiModel: string;

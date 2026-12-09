@@ -426,6 +426,64 @@ textarea:focus {
   border-radius: 2px;
 }
 
+.instant-page {
+  width: 100%;
+  max-width: 680px;
+  min-height: 760px;
+  background: #ffffff;
+  color: #1e293b;
+  padding: 36px 42px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  border-radius: 3px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.instant-page h2 {
+  font-size: 17px;
+  margin: 18px 0 8px;
+  color: #0f172a;
+}
+
+.instant-page h3 {
+  font-size: 15px;
+  margin: 14px 0 6px;
+}
+
+.instant-page p {
+  margin: 8px 0;
+}
+
+.instant-abstract {
+  background: #f8fafc;
+  border-left: 3px solid #38a169;
+  padding: 10px 14px;
+  margin: 12px 0 16px;
+  font-size: 13px;
+}
+
+.instant-math-block {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 10px 14px;
+  border-radius: 4px;
+  margin: 10px 0;
+  text-align: center;
+  font-size: 13px;
+  overflow-x: auto;
+}
+
+.instant-math-inline {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-size: 12.5px;
+}
+
 .pdf-empty {
   margin: auto;
   text-align: center;

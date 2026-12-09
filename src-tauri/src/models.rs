@@ -66,6 +66,8 @@ pub struct AppSettings {
     pub compiler_engine: String, // "auto" | "tectonic" | "xelatex" | "pdflatex" | "latexmk"
     pub custom_compiler_path: String,
     pub auto_compile: bool,
+    #[serde(default = "default_fast_compile")]
+    pub fast_compile: bool,
     pub translator_provider: String, // "google_free" | "gemini" | "openai" | "ollama"
     pub gemini_api_key: String,
     pub gemini_model: String,
@@ -77,12 +79,17 @@ pub struct AppSettings {
     pub last_workspace: Option<String>,
 }
 
+fn default_fast_compile() -> bool {
+    true
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             compiler_engine: "auto".to_string(),
             custom_compiler_path: String::new(),
             auto_compile: false,
+            fast_compile: true,
             translator_provider: "google_free".to_string(),
             gemini_api_key: std::env::var("GEMINI_API_KEY").unwrap_or_default(),
             gemini_model: "gemini-2.5-flash".to_string(),

@@ -18,6 +18,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compilerEngine: "auto",
   customCompilerPath: "",
   autoCompile: false,
+  fastCompile: true,
   translatorProvider: "google_free",
   geminiApiKey: "",
   geminiModel: "gemini-2.5-flash",

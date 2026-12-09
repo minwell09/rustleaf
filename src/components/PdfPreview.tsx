@@ -1,10 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
   Download,
   FileWarning,
   Terminal,
+  Zap,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -15,21 +16,114 @@ import type { CompileResult } from "../types";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfPreviewProps {
+  sourceTex: string;
   compileResult: CompileResult | null;
   compiling: boolean;
   onJumpToLine: (line: number) => void;
 }
 
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function renderInstantLatexHtml(src: string): string {
+  const titleMatch = src.match(/\\title\{([\s\S]*?)\}/);
+  const authorMatch = src.match(/\\author\{([\s\S]*?)\}/);
+  const docStart = src.indexOf("\\begin{document}");
+  const docEnd = src.indexOf("\\end{document}");
+  let body =
+    docStart !== -1
+      ? src.slice(docStart + "\\begin{document}".length, docEnd !== -1 ? docEnd : undefined)
+      : src;
+
+  body = body
+    .replace(/\\maketitle/g, "")
+    .replace(/\\tableofcontents/g, "<div style='color:#64748b;font-style:italic;margin:8px 0'>[Mục lục — sẽ tạo khi biên dịch PDF]</div>")
+    .replace(/\\newpage/g, "<hr style='border:none;border-top:1px dashed #cbd5e1;margin:16px 0'/>")
+    .replace(/%.*$/gm, "");
+
+  let html = escapeHtml(body);
+
+  // Display math blocks
+  html = html.replace(
+    /\\begin\{(?:equation|align|gather)\*?\}([\s\S]*?)\\end\{(?:equation|align|gather)\*?\}/g,
+    (_, eq) => `<div class="instant-math-block">${eq.trim()}</div>`
+  );
+  html = html.replace(/\\\[([\s\S]*?)\\\]/g, (_, eq) => `<div class="instant-math-block">${eq.trim()}</div>`);
+  html = html.replace(/\$\$([\s\S]*?)\$\$/g, (_, eq) => `<div class="instant-math-block">${eq.trim()}</div>`);
+
+  // Inline math
+  html = html.replace(/\$([^$\n]+?)\$/g, (_, eq) => `<span class="instant-math-inline">${eq}</span>`);
+
+  // Abstract
+  html = html.replace(
+    /\\begin\{abstract\}([\s\S]*?)\\end\{abstract\}/g,
+    (_, inner) => `<div class="instant-abstract"><strong>Abstract</strong><p>${inner.trim()}</p></div>`
+  );
+
+  // Lists
+  html = html.replace(/\\begin\{itemize\}([\s\S]*?)\\end\{itemize\}/g, (_, inner) => {
+    const items = inner
+      .split(/\\item\b/)
+      .map((x: string) => x.trim())
+      .filter(Boolean)
+      .map((x: string) => `<li>${x}</li>`)
+      .join("");
+    return `<ul style="padding-left:22px;margin:8px 0">${items}</ul>`;
+  });
+  html = html.replace(/\\begin\{enumerate\}([\s\S]*?)\\end\{enumerate\}/g, (_, inner) => {
+    const items = inner
+      .split(/\\item\b/)
+      .map((x: string) => x.trim())
+      .filter(Boolean)
+      .map((x: string) => `<li>${x}</li>`)
+      .join("");
+    return `<ol style="padding-left:22px;margin:8px 0">${items}</ol>`;
+  });
+
+  // Headings & inline styles
+  html = html
+    .replace(/\\section\*?\{([^}]+)\}/g, "<h2>$1</h2>")
+    .replace(/\\subsection\*?\{([^}]+)\}/g, "<h3>$1</h3>")
+    .replace(/\\subsubsection\*?\{([^}]+)\}/g, "<h4>$1</h4>")
+    .replace(/\\textbf\{([^}]+)\}/g, "<strong>$1</strong>")
+    .replace(/\\textit\{([^}]+)\}/g, "<em>$1</em>")
+    .replace(/\\emph\{([^}]+)\}/g, "<em>$1</em>")
+    .replace(/\\underline\{([^}]+)\}/g, "<u>$1</u>")
+    .replace(/\\cite\{([^}]+)\}/g, '<span style="color:#2563eb">[$1]</span>')
+    .replace(/\\\\/g, "<br/>")
+    .replace(/\n{2,}/g, "</p><p>");
+
+  const headerHtml = titleMatch
+    ? `<div style="text-align:center;margin-bottom:18px;border-bottom:1px solid #e2e8f0;padding-bottom:12px">
+        <h1 style="font-size:20px;margin-bottom:6px">${escapeHtml(titleMatch[1]).replace(/\\textbf\{([^}]+)\}/g, "$1")}</h1>
+        ${authorMatch ? `<div style="color:#475569;font-size:13px">${escapeHtml(authorMatch[1]).replace(/\\\\/g, "<br/>")}</div>` : ""}
+      </div>`
+    : "";
+
+  return `${headerHtml}<p>${html}</p>`;
+}
+
 export const PdfPreview: React.FC<PdfPreviewProps> = ({
+  sourceTex,
   compileResult,
   compiling,
   onJumpToLine,
 }) => {
+  const [viewMode, setViewMode] = useState<"pdf" | "instant">("instant");
   const [scale, setScale] = useState(1.25);
   const [pageCount, setPageCount] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
   const [logTab, setLogTab] = useState<"diagnostics" | "raw">("diagnostics");
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const instantHtml = useMemo(
+    () => (viewMode === "instant" ? renderInstantLatexHtml(sourceTex) : ""),
+    [sourceTex, viewMode]
+  );
 
   const errorCount =
     compileResult?.diagnostics.filter((d) => d.level === "error").length ?? 0;
@@ -37,7 +131,9 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({
     compileResult?.diagnostics.filter((d) => d.level === "warning").length ?? 0;
 
   useEffect(() => {
-    if (compileResult && !compileResult.success) {
+    if (compileResult?.success && compileResult.pdfBase64) {
+      setViewMode("pdf");
+    } else if (compileResult && !compileResult.success) {
       setShowLogs(true);
     }
   }, [compileResult]);
@@ -115,8 +211,23 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({
     <section className="pdf-pane">
       <div className="pdf-toolbar">
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <span style={{ fontWeight: 600, fontSize: 12 }}>PDF Preview</span>
-          {pageCount > 0 && <span className="pill">{pageCount} trang</span>}
+          <button
+            className={`btn ${viewMode === "instant" ? "btn-outline" : "btn-ghost"}`}
+            style={{ padding: "3px 8px", fontSize: 12 }}
+            onClick={() => setViewMode("instant")}
+            title="Xem trước tức thì 0ms khi gõ (không cần chờ biên dịch PDF)"
+          >
+            <Zap size={12} color="var(--warning)" />
+            <span>Xem nhanh (0ms)</span>
+          </button>
+          <button
+            className={`btn ${viewMode === "pdf" ? "btn-outline" : "btn-ghost"}`}
+            style={{ padding: "3px 8px", fontSize: 12 }}
+            onClick={() => setViewMode("pdf")}
+          >
+            <span>PDF</span>
+            {pageCount > 0 && <span className="pill">{pageCount}</span>}
+          </button>
           {compileResult && (
             <span className={`pill ${compileResult.success ? "pill-green" : "pill-red"}`}>
               {compileResult.engineUsed} • {compileResult.durationMs}ms
@@ -166,7 +277,13 @@ export const PdfPreview: React.FC<PdfPreviewProps> = ({
       </div>
 
       <div className="pdf-viewport">
-        {compileResult?.pdfBase64 ? (
+        {viewMode === "instant" ? (
+          <div
+            className="instant-page"
+            style={{ transform: `scale(${Math.min(1.4, Math.max(0.8, scale * 0.85))})`, transformOrigin: "top center" }}
+            dangerouslySetInnerHTML={{ __html: instantHtml }}
+          />
+        ) : compileResult?.pdfBase64 ? (
           <div ref={containerRef} style={{ display: "flex", flexDirection: "column", gap: 14 }} />
         ) : (
           <div className="pdf-empty">

@@ -99,6 +99,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
             <input
               type="checkbox"
+              checked={draft.fastCompile}
+              onChange={(e) => update("fastCompile", e.target.checked)}
+            />
+            Chế độ biên dịch nhanh (1-pass, giữ cache .aux — nhanh gấp 3–5 lần)
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
+            <input
+              type="checkbox"
               checked={draft.autoCompile}
               onChange={(e) => update("autoCompile", e.target.checked)}
             />

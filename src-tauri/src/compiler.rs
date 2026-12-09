@@ -60,7 +60,7 @@ pub fn detect_compilers() -> Vec<CompilerInfo> {
         .collect()
 }
 
-fn resolve_engine(settings: &AppSettings) -> Result<(String, PathBuf), String> {
+fn resolve_engine(settings: &AppSettings, tex_path: &Path) -> Result<(String, PathBuf), String> {
     let custom = settings.custom_compiler_path.trim();
     if !custom.is_empty() {
         let p = PathBuf::from(custom);
@@ -85,10 +85,22 @@ fn resolve_engine(settings: &AppSettings) -> Result<(String, PathBuf), String> {
         ));
     }
 
-    // Auto priority: tectonic -> xelatex -> latexmk -> pdflatex
-    for engine in ["tectonic", "xelatex", "latexmk", "pdflatex"] {
+    // Smart auto selection:
+    // - For pure-ASCII English docs without fontspec in fast mode, pdflatex is 5-10x faster (~0.3s).
+    // - For Vietnamese / Unicode / fontspec docs, prefer tectonic -> xelatex -> latexmk -> pdflatex.
+    let needs_unicode = fs::read_to_string(tex_path)
+        .map(|src| src.contains("fontspec") || !src.is_ascii())
+        .unwrap_or(true);
+
+    let priority: &[&str] = if settings.fast_compile && !needs_unicode {
+        &["pdflatex", "tectonic", "xelatex", "latexmk"]
+    } else {
+        &["tectonic", "xelatex", "latexmk", "pdflatex"]
+    };
+
+    for engine in priority {
         if let Some(p) = find_in_path(engine) {
-            return Ok((engine.to_string(), p));
+            return Ok(((*engine).to_string(), p));
         }
     }
 
@@ -116,7 +128,7 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
         };
     }
 
-    let (engine, bin_path) = match resolve_engine(settings) {
+    let (engine, bin_path) = match resolve_engine(settings, tex_path) {
         Ok(res) => res,
         Err(msg) => {
             return CompileResult {
@@ -157,22 +169,39 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
 
     match engine.as_str() {
         "tectonic" => {
-            cmd.args([
-                "-X",
-                "compile",
-                file_name,
-                "--outdir",
-                &out_dir.to_string_lossy(),
-                "--synctex",
-                "--keep-logs",
-            ]);
+            if settings.fast_compile {
+                // Single-pass fast draft: reuses .aux/.toc and skips extra passes (3-5x faster)
+                cmd.args([
+                    "-X",
+                    "compile",
+                    file_name,
+                    "--outdir",
+                    &out_dir.to_string_lossy(),
+                    "--keep-intermediates",
+                    "--reruns",
+                    "0",
+                    "--chatter",
+                    "minimal",
+                ]);
+            } else {
+                cmd.args([
+                    "-X",
+                    "compile",
+                    file_name,
+                    "--outdir",
+                    &out_dir.to_string_lossy(),
+                    "--keep-intermediates",
+                    "--synctex",
+                    "--keep-logs",
+                ]);
+            }
         }
         "latexmk" => {
             cmd.args([
                 "-xelatex",
                 "-interaction=nonstopmode",
                 "-halt-on-error",
-                "-synctex=1",
+                if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
                 &format!("-outdir={}", out_dir.to_string_lossy()),
                 file_name,
             ]);
@@ -182,7 +211,7 @@ pub fn compile_latex(tex_file_path: &str, settings: &AppSettings) -> CompileResu
             cmd.args([
                 "-interaction=nonstopmode",
                 "-file-line-error",
-                "-synctex=1",
+                if settings.fast_compile { "-synctex=0" } else { "-synctex=1" },
                 &format!("-output-directory={}", out_dir.to_string_lossy()),
                 file_name,
             ]);

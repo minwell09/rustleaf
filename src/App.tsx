@@ -403,6 +403,7 @@ export default function App() {
         </section>
 
         <PdfPreview
+          sourceTex={content}
           compileResult={compileResult}
           compiling={compiling}
           onJumpToLine={(line) => editorRef.current?.jumpToLine(line)}
