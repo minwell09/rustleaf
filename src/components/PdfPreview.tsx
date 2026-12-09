@@ -86,13 +86,18 @@ function renderInstantLatexHtml(src: string): string {
 
   // Headings & inline styles
   html = html
+    .replace(/\\chapter\*?\{([^}]+)\}/g, "<h1 style='font-size:21px;margin:20px 0 10px'>$1</h1>")
     .replace(/\\section\*?\{([^}]+)\}/g, "<h2>$1</h2>")
     .replace(/\\subsection\*?\{([^}]+)\}/g, "<h3>$1</h3>")
     .replace(/\\subsubsection\*?\{([^}]+)\}/g, "<h4>$1</h4>")
+    .replace(/\\paragraph\*?\{([^}]+)\}/g, "<p><strong>$1.</strong> ")
     .replace(/\\textbf\{([^}]+)\}/g, "<strong>$1</strong>")
     .replace(/\\textit\{([^}]+)\}/g, "<em>$1</em>")
     .replace(/\\emph\{([^}]+)\}/g, "<em>$1</em>")
     .replace(/\\underline\{([^}]+)\}/g, "<u>$1</u>")
+    .replace(/\\texttt\{([^}]+)\}/g, "<code style='background:#f1f5f9;padding:1px 4px;border-radius:3px'>$1</code>")
+    .replace(/\\textsc\{([^}]+)\}/g, "<span style='font-variant:small-caps'>$1</span>")
+    .replace(/\\begin\{quote\}([\s\S]*?)\\end\{quote\}/g, "<blockquote style='border-left:3px solid #cbd5e1;padding-left:12px;color:#475569;margin:10px 0'>$1</blockquote>")
     .replace(/\\cite\{([^}]+)\}/g, '<span style="color:#2563eb">[$1]</span>')
     .replace(/\\\\/g, "<br/>")
     .replace(/\n{2,}/g, "</p><p>");

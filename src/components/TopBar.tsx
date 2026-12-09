@@ -11,14 +11,13 @@ import {
   Settings,
   Sun,
 } from "lucide-react";
-import type { AppSettings, TranslateDirection } from "../types";
+import type { AppSettings } from "../types";
 
 interface TopBarProps {
   workspaceName: string;
   activeFileName: string | null;
   dirty: boolean;
   compiling: boolean;
-  translating: boolean;
   theme: "dark" | "light";
   settings: AppSettings;
   showTranslatePanel: boolean;
@@ -26,7 +25,6 @@ interface TopBarProps {
   onNewProject: () => void;
   onSave: () => void;
   onCompile: () => void;
-  onQuickTranslate: (dir: TranslateDirection) => void;
   onToggleTranslatePanel: () => void;
   onOpenSettings: () => void;
   onToggleTheme: () => void;
@@ -37,7 +35,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   activeFileName,
   dirty,
   compiling,
-  translating,
   theme,
   settings,
   showTranslatePanel,
@@ -45,7 +42,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onNewProject,
   onSave,
   onCompile,
-  onQuickTranslate,
   onToggleTranslatePanel,
   onOpenSettings,
   onToggleTheme,
@@ -76,32 +72,12 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       <div className="topbar-group">
         <button
-          className="btn btn-outline"
-          onClick={() => onQuickTranslate("en_to_vi")}
-          disabled={translating}
-          title="Dịch đoạn đang bôi đen (hoặc cả file) từ Tiếng Anh → Tiếng Việt"
-        >
-          {translating ? <Loader2 size={14} className="spin" /> : <Languages size={14} />}
-          <span>En → Vi</span>
-        </button>
-
-        <button
-          className="btn btn-outline"
-          onClick={() => onQuickTranslate("vi_to_en")}
-          disabled={translating}
-          title="Dịch đoạn đang bôi đen (hoặc cả file) từ Tiếng Việt → Tiếng Anh"
-        >
-          {translating ? <Loader2 size={14} className="spin" /> : <Languages size={14} />}
-          <span>Vi → En</span>
-        </button>
-
-        <button
-          className={`btn ${showTranslatePanel ? "btn-blue" : "btn-ghost"}`}
+          className={`btn ${showTranslatePanel ? "btn-blue" : "btn-outline"}`}
           onClick={onToggleTranslatePanel}
-          title="Mở / đóng bảng dịch song ngữ Anh ↔ Việt"
+          title="Mở khung dịch Anh ↔ Việt độc lập (nhập từ/câu cần dịch riêng biệt)"
         >
           <Languages size={14} />
-          <span>Bảng dịch</span>
+          <span>Dịch Anh ↔ Việt</span>
         </button>
 
         <button className="btn btn-ghost" onClick={onSave} disabled={!dirty} title="Lưu (Ctrl+S)">

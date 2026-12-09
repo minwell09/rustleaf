@@ -18,12 +18,15 @@ import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { autocompletion, type CompletionContext } from "@codemirror/autocomplete";
 import { searchKeymap } from "@codemirror/search";
+import { LATEX_SNIPPETS } from "../utils/latexSnippets";
 
 export interface LatexEditorHandle {
   jumpToLine: (lineNumber: number) => void;
   getSelection: () => { text: string; from: number; to: number };
   replaceSelection: (replacement: string) => void;
   insertAfterSelection: (text: string) => void;
+  wrapSelection: (prefix: string, suffix: string, placeholder?: string) => void;
+  insertSnippet: (snippet: string) => void;
 }
 
 interface LatexEditorProps {
@@ -35,55 +38,14 @@ interface LatexEditorProps {
   onCompileShortcut?: () => void;
 }
 
-const LATEX_SNIPPETS = [
-  { label: "\\section{}", apply: "\\section{Title}", info: "Tạo mục cấp 1" },
-  { label: "\\subsection{}", apply: "\\subsection{Subtitle}", info: "Tạo mục cấp 2" },
-  { label: "\\textbf{}", apply: "\\textbf{}", info: "Chữ đậm" },
-  { label: "\\textit{}", apply: "\\textit{}", info: "Chữ nghiêng" },
-  { label: "\\cite{}", apply: "\\cite{}", info: "Trích dẫn tài liệu" },
-  { label: "\\ref{}", apply: "\\ref{}", info: "Tham chiếu nhãn" },
-  { label: "\\label{}", apply: "\\label{}", info: "Đặt nhãn" },
-  { label: "\\usepackage{}", apply: "\\usepackage{}", info: "Khai báo gói" },
-  {
-    label: "\\begin{equation}",
-    apply: "\\begin{equation}\n    \n\\end{equation}",
-    info: "Môi trường công thức đánh số",
-  },
-  {
-    label: "\\begin{itemize}",
-    apply: "\\begin{itemize}\n    \\item \n\\end{itemize}",
-    info: "Danh sách gạch đầu dòng",
-  },
-  {
-    label: "\\begin{enumerate}",
-    apply: "\\begin{enumerate}\n    \\item \n\\end{enumerate}",
-    info: "Danh sách đánh số",
-  },
-  {
-    label: "\\begin{figure}",
-    apply:
-      "\\begin{figure}[htbp]\n    \\centering\n    \\includegraphics[width=0.8\\textwidth]{image.png}\n    \\caption{Caption}\n    \\label{fig:example}\n\\end{figure}",
-    info: "Chèn hình ảnh",
-  },
-  {
-    label: "\\begin{table}",
-    apply:
-      "\\begin{table}[htbp]\n    \\centering\n    \\caption{Table Title}\n    \\begin{tabular}{lcc}\n        \\hline\n        A & B & C \\\\\n        \\hline\n        1 & 2 & 3 \\\\\n        \\hline\n    \\end{tabular}\n\\end{table}",
-    info: "Chèn bảng",
-  },
-  { label: "\\frac{}{}", apply: "\\frac{a}{b}", info: "Phân số" },
-  { label: "\\sum_{}^{}", apply: "\\sum_{i=1}^{n}", info: "Tổng sigma" },
-  { label: "\\int_{}^{}", apply: "\\int_{a}^{b}", info: "Tích phân" },
-];
-
 function latexCompletions(context: CompletionContext) {
-  const word = context.matchBefore(/\\[a-zA-Z{]*/);
+  const word = context.matchBefore(/\\[a-zA-Z{*]*/);
   if (!word || (word.from === word.to && !context.explicit)) return null;
   return {
     from: word.from,
     options: LATEX_SNIPPETS.map((s) => ({
       label: s.label,
-      type: "keyword",
+      type: s.type,
       apply: s.apply,
       info: s.info,
     })),
@@ -143,6 +105,31 @@ export const LatexEditor = React.forwardRef<LatexEditorHandle, LatexEditorProps>
         view.dispatch({
           changes: { from: to, to, insert },
           selection: { anchor: to + insert.length },
+        });
+        view.focus();
+      },
+      wrapSelection(prefix: string, suffix: string, placeholder = "") {
+        const view = viewRef.current;
+        if (!view) return;
+        const { from, to } = view.state.selection.main;
+        const selected = view.state.sliceDoc(from, to) || placeholder;
+        const insert = `${prefix}${selected}${suffix}`;
+        view.dispatch({
+          changes: { from, to, insert },
+          selection: {
+            anchor: from + prefix.length,
+            head: from + prefix.length + selected.length,
+          },
+        });
+        view.focus();
+      },
+      insertSnippet(snippet: string) {
+        const view = viewRef.current;
+        if (!view) return;
+        const { from, to } = view.state.selection.main;
+        view.dispatch({
+          changes: { from, to, insert: snippet },
+          selection: { anchor: from + snippet.length },
         });
         view.focus();
       },

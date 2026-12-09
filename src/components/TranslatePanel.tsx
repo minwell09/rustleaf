@@ -3,10 +3,10 @@ import {
   ArrowLeftRight,
   Check,
   Copy,
-  FileOutput,
+  CornerDownLeft,
+  Eraser,
   Languages,
   Loader2,
-  Replace,
   X,
 } from "lucide-react";
 import type { TranslateDirection, TranslateResult } from "../types";
@@ -21,17 +21,14 @@ interface TranslatePanelProps {
   defaultProvider: string;
   onDirectionChange: (dir: TranslateDirection) => void;
   onSourceChange: (text: string) => void;
+  onClear: () => void;
   onLoadSelection: () => void;
-  onLoadFullDocument: () => void;
   onTranslate: (opts: {
     preserveLatex: boolean;
     addViPreamble: boolean;
     providerOverride: string | null;
   }) => void;
-  onApplyToSelection: (text: string) => void;
-  onInsertBelow: (text: string) => void;
-  onReplaceDocument: (text: string) => void;
-  onSaveBilingualFile: (text: string, direction: TranslateDirection) => void;
+  onInsertAtCursor: (text: string) => void;
   onClose: () => void;
 }
 
@@ -45,21 +42,34 @@ export const TranslatePanel: React.FC<TranslatePanelProps> = ({
   defaultProvider,
   onDirectionChange,
   onSourceChange,
+  onClear,
   onLoadSelection,
-  onLoadFullDocument,
   onTranslate,
-  onApplyToSelection,
-  onInsertBelow,
-  onReplaceDocument,
-  onSaveBilingualFile,
+  onInsertAtCursor,
   onClose,
 }) => {
   const [preserveLatex, setPreserveLatex] = useState(true);
-  const [addViPreamble, setAddViPreamble] = useState(true);
   const [providerOverride, setProviderOverride] = useState<string>("");
   const [copied, setCopied] = useState(false);
 
   const translatedText = result?.translatedText ?? "";
+
+  const triggerTranslate = () => {
+    if (!sourceText.trim() || translating) return;
+    onTranslate({
+      preserveLatex,
+      addViPreamble: false,
+      providerOverride: providerOverride || null,
+    });
+  };
+
+  const handleSwapDirection = () => {
+    const nextDir: TranslateDirection = direction === "en_to_vi" ? "vi_to_en" : "en_to_vi";
+    onDirectionChange(nextDir);
+    if (translatedText.trim()) {
+      onSourceChange(translatedText);
+    }
+  };
 
   const handleCopy = async () => {
     if (!translatedText) return;
@@ -73,14 +83,12 @@ export const TranslatePanel: React.FC<TranslatePanelProps> = ({
       <div className="translate-header">
         <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <Languages size={15} color="var(--blue)" />
-          <strong>Dịch LaTeX Anh ↔ Việt</strong>
+          <strong>Khung dịch riêng (Anh ↔ Việt)</strong>
 
           <button
             className="btn btn-outline"
-            onClick={() =>
-              onDirectionChange(direction === "en_to_vi" ? "vi_to_en" : "en_to_vi")
-            }
-            title="Đảo chiều dịch"
+            onClick={handleSwapDirection}
+            title="Đảo chiều dịch Anh ↔ Việt"
           >
             <span>{direction === "en_to_vi" ? "English → Tiếng Việt" : "Tiếng Việt → English"}</span>
             <ArrowLeftRight size={12} />
@@ -105,38 +113,22 @@ export const TranslatePanel: React.FC<TranslatePanelProps> = ({
               checked={preserveLatex}
               onChange={(e) => setPreserveLatex(e.target.checked)}
             />
-            Giữ nguyên LaTeX &amp; Toán
+            Giữ lệnh LaTeX &amp; Toán
           </label>
-
-          {direction === "en_to_vi" && (
-            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5 }}>
-              <input
-                type="checkbox"
-                checked={addViPreamble}
-                onChange={(e) => setAddViPreamble(e.target.checked)}
-              />
-              Thêm fontspec (Tiếng Việt)
-            </label>
-          )}
         </div>
 
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <button
             className="btn btn-blue"
             disabled={translating || !sourceText.trim()}
-            onClick={() =>
-              onTranslate({
-                preserveLatex,
-                addViPreamble,
-                providerOverride: providerOverride || null,
-              })
-            }
+            onClick={triggerTranslate}
+            title="Dịch văn bản vừa nhập (Ctrl+Enter)"
           >
             {translating ? <Loader2 size={13} className="spin" /> : <Languages size={13} />}
-            <span>{translating ? "Đang dịch..." : "Dịch ngay"}</span>
+            <span>{translating ? "Đang dịch..." : "Dịch (Ctrl+Enter)"}</span>
           </button>
 
-          <button className="btn-icon" onClick={onClose} title="Đóng bảng dịch">
+          <button className="btn-icon" onClick={onClose} title="Đóng khung dịch">
             <X size={15} />
           </button>
         </div>
@@ -160,91 +152,79 @@ export const TranslatePanel: React.FC<TranslatePanelProps> = ({
         <div className="translate-col">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
             <span style={{ fontSize: 11.5, color: "var(--text-secondary)", fontWeight: 600 }}>
-              Văn bản gốc ({direction === "en_to_vi" ? "Tiếng Anh" : "Tiếng Việt"})
+              Nhập nội dung cần dịch ({direction === "en_to_vi" ? "Tiếng Anh" : "Tiếng Việt"})
             </span>
             <div style={{ display: "flex", gap: 4 }}>
+              {hasSelection && (
+                <button
+                  className="btn btn-ghost"
+                  style={{ padding: "2px 6px", fontSize: 11.5 }}
+                  onClick={onLoadSelection}
+                  title="Đưa đoạn đang bôi đen trong editor vào ô dịch"
+                >
+                  Lấy đoạn bôi đen
+                </button>
+              )}
               <button
                 className="btn btn-ghost"
                 style={{ padding: "2px 6px", fontSize: 11.5 }}
-                onClick={onLoadSelection}
-                disabled={!hasSelection}
+                onClick={onClear}
+                disabled={!sourceText && !translatedText}
+                title="Xóa nội dung ô dịch"
               >
-                Lấy đoạn bôi đen
-              </button>
-              <button
-                className="btn btn-ghost"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
-                onClick={onLoadFullDocument}
-              >
-                Lấy toàn file
+                <Eraser size={12} />
+                <span>Xóa</span>
               </button>
             </div>
           </div>
           <textarea
             value={sourceText}
             onChange={(e) => onSourceChange(e.target.value)}
-            placeholder="Dán văn bản LaTeX hoặc nhấn 'Lấy đoạn bôi đen' / 'Lấy toàn file'..."
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                e.preventDefault();
+                triggerTranslate();
+              }
+            }}
+            placeholder={
+              direction === "en_to_vi"
+                ? "Nhập hoặc dán từ/câu/đoạn tiếng Anh muốn dịch... (Ctrl+Enter để dịch)"
+                : "Nhập hoặc dán từ/câu/đoạn tiếng Việt muốn dịch... (Ctrl+Enter để dịch)"
+            }
           />
         </div>
 
         <div className="translate-col">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
             <span style={{ fontSize: 11.5, color: "var(--text-secondary)", fontWeight: 600 }}>
-              Bản dịch ({direction === "en_to_vi" ? "Tiếng Việt" : "Tiếng Anh"})
+              Kết quả ({direction === "en_to_vi" ? "Tiếng Việt" : "Tiếng Anh"})
               {result && (
                 <span style={{ fontWeight: 400, marginLeft: 6, color: "var(--accent)" }}>
-                  • {result.providerUsed} • bảo vệ {result.protectedTokens} token • {result.durationMs}ms
+                  • {result.providerUsed} • {result.durationMs}ms
                 </span>
               )}
             </span>
 
-            <div style={{ display: "flex", gap: 3 }}>
+            <div style={{ display: "flex", gap: 4 }}>
               <button
-                className="btn btn-ghost"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
+                className="btn btn-outline"
+                style={{ padding: "2px 7px", fontSize: 11.5 }}
                 disabled={!translatedText}
                 onClick={handleCopy}
                 title="Sao chép bản dịch"
               >
                 {copied ? <Check size={12} /> : <Copy size={12} />}
+                <span>{copied ? "Đã chép" : "Chép"}</span>
               </button>
               <button
-                className="btn btn-ghost"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
-                disabled={!translatedText || !hasSelection}
-                onClick={() => onApplyToSelection(translatedText)}
-                title="Thay thế đoạn đang bôi đen trong editor"
-              >
-                <Replace size={12} />
-                <span>Thay đoạn chọn</span>
-              </button>
-              <button
-                className="btn btn-ghost"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
+                className="btn btn-primary"
+                style={{ padding: "2px 7px", fontSize: 11.5 }}
                 disabled={!translatedText}
-                onClick={() => onInsertBelow(translatedText)}
-                title="Chèn bản dịch ngay dưới con trỏ"
+                onClick={() => onInsertAtCursor(translatedText)}
+                title="Chèn bản dịch vào vị trí con trỏ đang gõ trong tài liệu LaTeX"
               >
-                Chèn dưới
-              </button>
-              <button
-                className="btn btn-ghost"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
-                disabled={!translatedText}
-                onClick={() => onReplaceDocument(translatedText)}
-                title="Thay toàn bộ nội dung file hiện tại"
-              >
-                Thay cả file
-              </button>
-              <button
-                className="btn btn-outline"
-                style={{ padding: "2px 6px", fontSize: 11.5 }}
-                disabled={!translatedText}
-                onClick={() => onSaveBilingualFile(translatedText, direction)}
-                title="Lưu thành file song ngữ mới (*_vi.tex hoặc *_en.tex)"
-              >
-                <FileOutput size={12} />
-                <span>Lưu file mới</span>
+                <CornerDownLeft size={12} />
+                <span>Chèn vào bài</span>
               </button>
             </div>
           </div>
@@ -252,7 +232,7 @@ export const TranslatePanel: React.FC<TranslatePanelProps> = ({
           <textarea
             readOnly
             value={translatedText}
-            placeholder="Kết quả dịch sẽ hiển thị tại đây (giữ nguyên toàn bộ công thức toán và lệnh LaTeX)..."
+            placeholder="Bản dịch sẽ hiển thị tại đây. Bạn có thể bấm 'Chép' hoặc 'Chèn vào bài' khi cần."
           />
         </div>
       </div>

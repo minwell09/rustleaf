@@ -52,7 +52,7 @@ pub async fn translate_latex(
     };
 
     if req.direction == "en_to_vi" && req.add_vi_preamble {
-        final_text = ensure_vietnamese_preamble(&final_text);
+        final_text = ensure_vietnamese_preamble(&final_text, &settings.compiler_engine);
     }
 
     Ok(TranslateResult {

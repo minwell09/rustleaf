@@ -168,18 +168,24 @@ pub fn unmask_latex(translated: &str, tokens: &[String]) -> String {
 }
 
 /// Ensures a full LaTeX document has Unicode/Vietnamese support when translating En -> Vi.
-pub fn ensure_vietnamese_preamble(tex: &str) -> String {
+pub fn ensure_vietnamese_preamble(tex: &str, compiler_engine: &str) -> String {
     if !tex.contains(r"\documentclass") {
         return tex.to_string();
     }
-    if tex.contains("fontspec") || tex.contains("vietnamese") || tex.contains("vntex") {
+    if tex.contains("fontspec") || tex.contains("vietnamese") || tex.contains("vntex") || tex.contains("vietnam") {
         return tex.to_string();
     }
 
-    // Insert \usepackage{fontspec} right after the \documentclass line (ideal for Tectonic & XeLaTeX)
     let re = Regex::new(r"(\\documentclass(?:\[[^\]]*\])?\{[^}]*\})").unwrap();
-    re.replace(tex, "$1\n\\usepackage{fontspec}")
+    if compiler_engine == "pdflatex" {
+        re.replace(
+            tex,
+            "$1\n\\usepackage[utf8]{inputenc}\n\\usepackage[T5]{fontenc}\n\\usepackage[vietnamese]{babel}",
+        )
         .to_string()
+    } else {
+        re.replace(tex, "$1\n\\usepackage{fontspec}").to_string()
+    }
 }
 
 #[cfg(test)]
@@ -219,11 +225,15 @@ This is \textbf{very important} & 100\% accurate."#;
     #[test]
     fn test_ensure_vietnamese_preamble() {
         let doc = "\\documentclass{article}\n\\begin{document}\nXin chào\n\\end{document}";
-        let updated = ensure_vietnamese_preamble(doc);
+        let updated = ensure_vietnamese_preamble(doc, "tectonic");
         assert!(updated.contains("\\usepackage{fontspec}"));
 
+        let updated_pdf = ensure_vietnamese_preamble(doc, "pdflatex");
+        assert!(updated_pdf.contains("\\usepackage[T5]{fontenc}"));
+        assert!(updated_pdf.contains("\\usepackage[vietnamese]{babel}"));
+
         // Idempotent
-        let updated_again = ensure_vietnamese_preamble(&updated);
+        let updated_again = ensure_vietnamese_preamble(&updated, "tectonic");
         assert_eq!(updated, updated_again);
     }
 }

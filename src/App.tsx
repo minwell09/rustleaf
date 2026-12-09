@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { TopBar } from "./components/TopBar";
 import { FileTree } from "./components/FileTree";
+import { EditorToolbar } from "./components/EditorToolbar";
 import { LatexEditor, type LatexEditorHandle } from "./components/LatexEditor";
 import { PdfPreview } from "./components/PdfPreview";
 import { TranslatePanel } from "./components/TranslatePanel";
@@ -280,34 +281,6 @@ export default function App() {
     }
   };
 
-  const handleQuickTranslate = async (dir: TranslateDirection) => {
-    const sel = editorRef.current?.getSelection().text || "";
-    const text = sel.trim() ? sel : content;
-    setTranslateDir(dir);
-    setTranslateSource(text);
-    setShowTranslatePanel(true);
-    await runTranslation(text, dir, {
-      preserveLatex: true,
-      addViPreamble: dir === "en_to_vi",
-      providerOverride: null,
-    });
-  };
-
-  const handleSaveBilingualFile = async (translated: string, dir: TranslateDirection) => {
-    if (!activeFile || !workspaceRoot) return;
-    const suffix = dir === "en_to_vi" ? "_vi" : "_en";
-    const name = baseName(activeFile);
-    const newName = name.endsWith(".tex")
-      ? `${name.slice(0, -4)}${suffix}.tex`
-      : `${name}${suffix}.tex`;
-    const newPath = joinPath(parentDir(activeFile), newName);
-    await writeFile(newPath, translated);
-    const tree = await listFiles(workspaceRoot);
-    setFiles(tree);
-    await handleSelectFile(newPath);
-    setStatusMessage(`Đã tạo file song ngữ: ${newName}`);
-  };
-
   const handleSaveSettings = async (next: AppSettings) => {
     setSettings(next);
     await saveAppSettings(next);
@@ -323,7 +296,6 @@ export default function App() {
         activeFileName={activeFile ? baseName(activeFile) : null}
         dirty={dirty}
         compiling={compiling}
-        translating={translating}
         theme={theme}
         settings={settings}
         showTranslatePanel={showTranslatePanel}
@@ -331,7 +303,6 @@ export default function App() {
         onNewProject={() => setShowNewProject(true)}
         onSave={handleSave}
         onCompile={handleCompile}
-        onQuickTranslate={handleQuickTranslate}
         onToggleTranslatePanel={() => setShowTranslatePanel((v) => !v)}
         onOpenSettings={() => setShowSettings(true)}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
@@ -358,10 +329,17 @@ export default function App() {
             </span>
             <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
               {selectedText
-                ? `Đang chọn ${selectedText.length} ký tự — nhấn En → Vi hoặc Vi → En để dịch`
-                : "Ctrl+S: Lưu • Ctrl+Enter: Biên dịch PDF"}
+                ? `Đang chọn ${selectedText.length} ký tự`
+                : "Ctrl+S: Lưu • Ctrl+Enter: Biên dịch PDF • Gõ \\ để hiện gợi ý lệnh"}
             </span>
           </div>
+
+          <EditorToolbar
+            onWrap={(prefix, suffix, placeholder) =>
+              editorRef.current?.wrapSelection(prefix, suffix, placeholder)
+            }
+            onInsert={(snippet) => editorRef.current?.insertSnippet(snippet)}
+          />
 
           <LatexEditor
             ref={editorRef}
@@ -387,16 +365,14 @@ export default function App() {
               defaultProvider={settings.translatorProvider}
               onDirectionChange={setTranslateDir}
               onSourceChange={setTranslateSource}
-              onLoadSelection={() => setTranslateSource(editorRef.current?.getSelection().text || "")}
-              onLoadFullDocument={() => setTranslateSource(content)}
-              onTranslate={(opts) => runTranslation(translateSource, translateDir, opts)}
-              onApplyToSelection={(txt) => editorRef.current?.replaceSelection(txt)}
-              onInsertBelow={(txt) => editorRef.current?.insertAfterSelection(txt)}
-              onReplaceDocument={(txt) => {
-                setContent(txt);
-                setDirty(true);
+              onClear={() => {
+                setTranslateSource("");
+                setTranslateResult(null);
+                setTranslateError(null);
               }}
-              onSaveBilingualFile={handleSaveBilingualFile}
+              onLoadSelection={() => setTranslateSource(editorRef.current?.getSelection().text || "")}
+              onTranslate={(opts) => runTranslation(translateSource, translateDir, opts)}
+              onInsertAtCursor={(txt) => editorRef.current?.insertSnippet(txt)}
               onClose={() => setShowTranslatePanel(false)}
             />
           )}
