@@ -108,11 +108,12 @@ async fn translate_with_google_free(
     target_lang: &str,
 ) -> Result<String, String> {
     let client = reqwest::Client::builder()
-        .user_agent("Mozilla/5.0 (X11; Linux x86_64) RustLeaf/0.1")
+        .timeout(std::time::Duration::from_secs(20))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .map_err(|e| format!("HTTP client error: {}", e))?;
 
-    let chunks = chunk_text(text, 1600);
+    let chunks = chunk_text(text, 1200);
     let mut result = String::new();
 
     for chunk in chunks {
@@ -120,39 +121,218 @@ async fn translate_with_google_free(
             result.push_str(&chunk);
             continue;
         }
-        let encoded = urlencoding::encode(&chunk);
-        let url = format!(
-            "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t&q={}",
-            source_lang, target_lang, encoded
-        );
 
-        let resp = client
-            .get(&url)
-            .send()
-            .await
-            .map_err(|e| format!("Lỗi kết nối Google Translate: {}", e))?;
+        // Preserve leading/trailing whitespace of chunk
+        let leading_ws_len = chunk.len() - chunk.trim_start().len();
+        let trailing_ws_len = chunk.len() - chunk.trim_end().len();
+        let leading_ws = &chunk[..leading_ws_len];
+        let trailing_ws = &chunk[chunk.len() - trailing_ws_len..];
+        let core = chunk.trim();
 
-        if !resp.status().is_success() {
-            return Err(format!("Google Translate trả về lỗi HTTP {}", resp.status()));
-        }
-
-        let json_val: Value = resp
-            .json()
-            .await
-            .map_err(|e| format!("Không đọc được JSON từ Google Translate: {}", e))?;
-
-        if let Some(sentences) = json_val.get(0).and_then(|v| v.as_array()) {
-            for item in sentences {
-                if let Some(piece) = item.get(0).and_then(|s| s.as_str()) {
-                    result.push_str(piece);
-                }
-            }
-        } else {
-            return Err("Phản hồi từ Google Translate không hợp lệ.".to_string());
-        }
+        let translated = translate_chunk_free_fallback(&client, core, source_lang, target_lang).await?;
+        result.push_str(leading_ws);
+        result.push_str(&translated);
+        result.push_str(trailing_ws);
     }
 
     Ok(result)
+}
+
+async fn translate_chunk_free_fallback(
+    client: &reqwest::Client,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
+    let mut errors: Vec<String> = Vec::new();
+
+    // 1. Google Translate (client=gtx via POST to avoid URL length issues)
+    match try_google_gtx(client, text, source_lang, target_lang).await {
+        Ok(res) => return Ok(res),
+        Err(e) => errors.push(format!("Google(gtx): {}", e)),
+    }
+
+    // 2. Google Translate alternate endpoint (clients5 / dict-chrome-ex)
+    match try_google_clients5(client, text, source_lang, target_lang).await {
+        Ok(res) => return Ok(res),
+        Err(e) => errors.push(format!("Google(clients5): {}", e)),
+    }
+
+    // 3. MyMemory Free Translation API (independent service, avoids Google 429)
+    if text.len() <= 500 {
+        match try_mymemory(client, text, source_lang, target_lang).await {
+            Ok(res) => return Ok(res),
+            Err(e) => errors.push(format!("MyMemory: {}", e)),
+        }
+    } else {
+        // Split into <=450-char sub-chunks for MyMemory's 500-char query limit
+        let sub_chunks = chunk_text(text, 450);
+        let mut combined = String::new();
+        let mut ok = true;
+        for sub in sub_chunks {
+            if sub.trim().is_empty() {
+                combined.push_str(&sub);
+                continue;
+            }
+            match try_mymemory(client, sub.trim(), source_lang, target_lang).await {
+                Ok(part) => {
+                    if !combined.is_empty() && !combined.ends_with('\n') {
+                        combined.push(' ');
+                    }
+                    combined.push_str(&part);
+                }
+                Err(e) => {
+                    errors.push(format!("MyMemory: {}", e));
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if ok && !combined.is_empty() {
+            return Ok(combined);
+        }
+    }
+
+    // 4. Lingva public mirror fallback
+    match try_lingva(client, text, source_lang, target_lang).await {
+        Ok(res) => return Ok(res),
+        Err(e) => errors.push(format!("Lingva: {}", e)),
+    }
+
+    Err(format!(
+        "Tất cả nguồn dịch miễn phí đang bị giới hạn ({}). Bạn có thể chuyển sang Gemini API hoặc Ollama trong Cài đặt ⚙️.",
+        errors.join(" | ")
+    ))
+}
+
+async fn try_google_gtx(
+    client: &reqwest::Client,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t",
+        source_lang, target_lang
+    );
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(format!("q={}", urlencoding::encode(text)))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let sentences = val
+        .get(0)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "invalid JSON".to_string())?;
+
+    let mut out = String::new();
+    for item in sentences {
+        if let Some(piece) = item.get(0).and_then(|s| s.as_str()) {
+            out.push_str(piece);
+        }
+    }
+    if out.is_empty() {
+        Err("empty response".to_string())
+    } else {
+        Ok(out)
+    }
+}
+
+async fn try_google_clients5(
+    client: &reqwest::Client,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
+    let url = format!(
+        "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={}&tl={}",
+        source_lang, target_lang
+    );
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(format!("q={}", urlencoding::encode(text)))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    // Response is either ["translated"] or [["translated", "en"]]
+    if let Some(arr) = val.as_array() {
+        if let Some(first) = arr.first() {
+            if let Some(s) = first.as_str() {
+                return Ok(s.to_string());
+            }
+            if let Some(s) = first.get(0).and_then(|v| v.as_str()) {
+                return Ok(s.to_string());
+            }
+        }
+    }
+    Err("invalid clients5 JSON".to_string())
+}
+
+async fn try_mymemory(
+    client: &reqwest::Client,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
+    let url = format!(
+        "https://api.mymemory.translated.net/get?q={}&langpair={}|{}",
+        urlencoding::encode(text),
+        source_lang,
+        target_lang
+    );
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let status = val.get("responseStatus").and_then(|v| v.as_u64()).unwrap_or(200);
+    if status != 200 {
+        return Err(format!("status {}", status));
+    }
+    val.pointer("/responseData/translatedText")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "empty response".to_string())
+}
+
+async fn try_lingva(
+    client: &reqwest::Client,
+    text: &str,
+    source_lang: &str,
+    target_lang: &str,
+) -> Result<String, String> {
+    let encoded = urlencoding::encode(text);
+    for host in ["https://lingva.ml", "https://lingva.lunar.icu"] {
+        let url = format!("{}/api/v1/{}/{}/{}", host, source_lang, target_lang, encoded);
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(t) = val.get("translation").and_then(|v| v.as_str()) {
+                        if !t.is_empty() {
+                            return Ok(t.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Err("all lingva mirrors failed".to_string())
 }
 
 async fn translate_with_gemini(
